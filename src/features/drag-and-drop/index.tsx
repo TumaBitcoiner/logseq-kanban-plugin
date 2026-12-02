@@ -9,7 +9,7 @@ import {
   useSensors,
 } from '@dnd-kit/core'
 import { BlockEntity } from '@logseq/libs/dist/LSPlugin'
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 
 import { Column } from '../../components/Column'
 
@@ -20,6 +20,12 @@ interface KanbanBoardProps {
 export const KanbanBoard: React.FC<KanbanBoardProps> = ({ data }) => {
   const [columns, setColumns] = useState<BlockEntity[]>(data)
   const [activeId, setActiveId] = useState<string | null>(null)
+
+  // The React root is reused across renders, so sync fresh block data
+  // (e.g. after cards are edited in Logseq) into local state.
+  useEffect(() => {
+    setColumns(data)
+  }, [data])
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
