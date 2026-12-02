@@ -2,6 +2,12 @@ import { useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import React from 'react'
 
+import {
+  editBlockAt,
+  isDragInProgress,
+  scrollToBlock,
+} from '../libs/navigate-to-block'
+
 interface SortableItemProps {
   id: string
   children: React.ReactNode
@@ -15,11 +21,25 @@ export const SortableItem: React.FC<SortableItemProps> = ({ id, children }) => {
     transition,
   }
 
-  // Handle clicks on links instead of starting drag
+  // Links inside a card keep their own behavior.
+  const isLinkClick = (e: React.MouseEvent): boolean =>
+    e.target instanceof HTMLElement && !!e.target.closest('a')
+
+  // Click: navigate to the card's block (as when clicking a block reference)
   const handleClick = (e: React.MouseEvent) => {
-    if (e.target instanceof HTMLAnchorElement) {
+    if (isLinkClick(e)) {
       e.stopPropagation()
+      return
     }
+    if (isDragInProgress()) return
+    void scrollToBlock(id)
+  }
+
+  // Double-click: navigate to the card's block and open it in edit mode
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (isLinkClick(e) || isDragInProgress()) return
+    e.preventDefault()
+    void editBlockAt(id)
   }
 
   return (
@@ -30,6 +50,7 @@ export const SortableItem: React.FC<SortableItemProps> = ({ id, children }) => {
       {...listeners}
       className="task"
       onClick={handleClick}
+      onDoubleClick={handleDoubleClick}
     >
       {children}
     </div>

@@ -12,6 +12,10 @@ import { BlockEntity } from '@logseq/libs/dist/LSPlugin'
 import React, { useEffect, useState } from 'react'
 
 import { Column } from '../../components/Column'
+import {
+  markDragEnded,
+  markDragStarted,
+} from '../../libs/navigate-to-block'
 
 interface KanbanBoardProps {
   data: BlockEntity[]
@@ -37,6 +41,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ data }) => {
   )
 
   const handleDragStart = (event: DragStartEvent) => {
+    markDragStarted()
     setActiveId(event.active.id as string)
   }
 
@@ -126,6 +131,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ data }) => {
       }
     }
     setActiveId(null)
+    markDragEnded()
   }
 
   const getTaskContent = (uuid: string): string => {
@@ -158,6 +164,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({ data }) => {
         collisionDetection={closestCenter}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
+        onDragCancel={markDragEnded}
       >
         {columns.map((column: BlockEntity) => (
           <Column
