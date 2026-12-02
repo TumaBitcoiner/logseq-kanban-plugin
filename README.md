@@ -1,4 +1,9 @@
-[:gift_heart: Sponsor this project on Github](https://github.com/sponsors/hkgnp) or [:coffee: Get me a coffee](https://www.buymeacoffee.com/hkgnp.dev) if you like this plugin!
+> Forked from [benjypng/logseq-kanban-plugin](https://github.com/benjypng/logseq-kanban-plugin), which is no longer maintained.
+
+# Changes from the original repo
+
+- **Fix: DND board rendering glitches** — the board no longer flashes or blanks out when opening a page containing it or while adding/editing cards. Boards are now persistent across Logseq's internal slot re-renders and update in place instead of being torn down and rebuilt on every change.
+- **Feature: click navigation on DND cards** — clicking a card jumps to its block in Logseq (scrolls to it and highlights it, just like clicking a block reference); double-clicking opens the block in edit mode. Clicks on links inside cards are unaffected.
 
 # New
 
