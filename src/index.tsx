@@ -1,7 +1,7 @@
 import '@logseq/libs'
 
 import { BlockEntity } from '@logseq/libs/dist/LSPlugin.user'
-import { createRoot } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 
 import { KanbanDnd } from './features/drag-and-drop'
@@ -14,6 +14,171 @@ import { createTaskBoard } from './helpers/create-task-board'
 import { checkParams } from './libs/check-params'
 import { handleStyles } from './libs/handle-styles'
 import { Column, ParamsProps } from './types'
+
+// --- DND board render state -------------------------------------------------
+// Boards are keyed by the renderer block's UUID (stable), NOT by the macro
+// slot id: Logseq regenerates the slot id on every block re-render, but the
+// slot's DOM node survives in place, so a board container that we own can
+// live across re-renders - and be re-attached after unmounts - without its
+// React root (and UI state) ever being remounted.
+interface DndBoard {
+  wrapper: HTMLDivElement
+  root: Root
+  lastSeen: number
+}
+
+// One entry per visible board instance (a board can show in several slots
+// at once, e.g. main page + linked references).
+const dndBoards = new Map<string, DndBoard[]>()
+// Last rendered data hash per block uuid, used to skip redundant re-renders.
+const dndLastHash = new Map<string, string>()
+// Pending debounce timers per block uuid.
+const dndTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+const DEBOUNCE_MS = 150
+const SWEEP_AFTER_MS = 60_000
+
+// Cheap structural hash of a block tree (identity, content and order).
+const hashBlockTree = (blocks: BlockEntity[]): string => {
+  let hash = ''
+  for (const b of blocks) {
+    if (typeof b === 'object' && b !== null && 'uuid' in b) {
+      hash += `${b.uuid}~${b.content ?? ''}`
+      if (Array.isArray(b.children)) {
+        hash += `<${hashBlockTree(b.children as BlockEntity[])}>`
+      }
+    } else {
+      hash += String(b)
+    }
+    hash += '|'
+  }
+  return hash
+}
+
+// Resolve once the element is in the host DOM (give up after ~30 frames).
+const waitForElement = (
+  id: string,
+  attempts = 30,
+): Promise<HTMLElement | null> =>
+  new Promise((resolve) => {
+    const check = (remaining: number) => {
+      const el = parent.document.getElementById(id)
+      if (el && el.isConnected) {
+        resolve(el)
+      } else if (remaining <= 0) {
+        resolve(null)
+      } else {
+        requestAnimationFrame(() => check(remaining - 1))
+      }
+    }
+    check(attempts)
+  })
+
+// Unmount and forget boards that have been detached from the DOM for a
+// while (e.g. their block was deleted or its page closed).
+const sweepDndBoards = () => {
+  const now = Date.now()
+  for (const [uuid, boards] of dndBoards) {
+    const alive = boards.filter((board) => {
+      const stale =
+        !board.wrapper.isConnected && now - board.lastSeen > SWEEP_AFTER_MS
+      if (stale) board.root.unmount()
+      return !stale
+    })
+    if (alive.length === 0) {
+      dndBoards.delete(uuid)
+      dndLastHash.delete(uuid)
+    } else if (alive.length !== boards.length) {
+      dndBoards.set(uuid, alive)
+    }
+  }
+}
+
+// Ensure the slot element hosts a board container for the given block,
+// recycling a detached one when possible so its React root (and UI state)
+// survives Logseq's slot churn.
+const ensureDndBoard = (uuid: string, slotEl: HTMLElement): DndBoard => {
+  let boards = dndBoards.get(uuid)
+  if (!boards) {
+    boards = []
+    dndBoards.set(uuid, boards)
+  }
+
+  // Remove containers left behind by a previous plugin session.
+  for (const stale of Array.from(
+    slotEl.querySelectorAll<HTMLElement>(`div[id^="kanbandnd_${uuid}"]`),
+  )) {
+    if (!boards.some((board) => board.wrapper === stale)) stale.remove()
+  }
+
+  // Already attached to this exact slot element.
+  const attached = boards.find(
+    (board) => board.wrapper.parentElement === slotEl,
+  )
+  if (attached) {
+    attached.lastSeen = Date.now()
+    return attached
+  }
+
+  // Recycle a detached instance: its React root is still alive, so the
+  // board reappears instantly with its state intact.
+  const detached = boards.find((board) => !board.wrapper.isConnected)
+  if (detached) {
+    slotEl.appendChild(detached.wrapper)
+    detached.lastSeen = Date.now()
+    return detached
+  }
+
+  // Fresh instance (first render, or an additional visible instance).
+  const wrapper = parent.document.createElement('div')
+  wrapper.id =
+    boards.length === 0
+      ? `kanbandnd_${uuid}`
+      : `kanbandnd_${uuid}_${boards.length}`
+  slotEl.appendChild(wrapper)
+  const board: DndBoard = {
+    wrapper,
+    root: createRoot(wrapper),
+    lastSeen: Date.now(),
+  }
+  boards.push(board)
+  return board
+}
+
+// Fetch the block tree and re-render every visible instance of the board,
+// but only if its content or structure actually changed.
+const renderDndBoard = async (uuid: string) => {
+  const rootBlk = await logseq.Editor.getBlock(uuid, { includeChildren: true })
+  const data = rootBlk?.children as BlockEntity[] | undefined
+  if (!data) return
+
+  const hash = hashBlockTree(data)
+  if (dndLastHash.get(uuid) === hash) return
+  dndLastHash.set(uuid, hash)
+
+  for (const board of dndBoards.get(uuid) ?? []) {
+    board.root.render(<KanbanDnd data={data} />)
+  }
+}
+
+// Original injection path, kept as a fallback in case the host no longer
+// exposes the slot element by id.
+const renderDndBoardFallback = async (uuid: string, slot: string) => {
+  const kanbanId = `kanbandnd_${uuid}_${slot}`
+  logseq.provideUI({
+    key: kanbanId,
+    slot,
+    reset: true,
+    template: `<div id="${kanbanId}"></div>`,
+  })
+  const el = await waitForElement(kanbanId)
+  if (!el) return
+  const rootBlk = await logseq.Editor.getBlock(uuid, { includeChildren: true })
+  const data = rootBlk?.children as BlockEntity[] | undefined
+  if (!data) return
+  createRoot(el).render(<KanbanDnd data={data} />)
+}
+// ---------------------------------------------------------------------------
 
 const main = async () => {
   console.log('Kanban plugin loaded')
@@ -57,31 +222,43 @@ const main = async () => {
   logseq.App.onMacroRendererSlotted(async ({ slot, payload }) => {
     const uuid = payload.uuid
     const [type] = payload.arguments
-    if (!type) return
+    if (!type || !type.startsWith(':kanbandnd_')) return
 
-    const kanbanId = `kanbandnd_${uuid}_${slot}`
-    if (!type.startsWith(':kanbandnd_')) return
+    // Logseq regenerates the slot id on nearly every block re-render, so
+    // always re-locate the current slot element for this renderer.
+    let slotEl = parent.document.getElementById(slot)
+    if (!slotEl) slotEl = await waitForElement(slot)
+    if (!slotEl) {
+      await renderDndBoardFallback(uuid, slot)
+      return
+    }
 
-    logseq.provideUI({
-      key: kanbanId,
-      slot,
-      reset: true,
-      template: `<div id="${kanbanId}"></div>`,
-    })
+    ensureDndBoard(uuid, slotEl)
+    sweepDndBoards()
 
-    const rootBlk = await logseq.Editor.getBlock(uuid, {
-      includeChildren: true,
-    })
-    if (!rootBlk) return
-    const { children: data } = rootBlk
-    if (!data) return
+    // Collapse bursts of slot events (e.g. while adding a card) into a
+    // single data refresh; the first render happens right away.
+    const prevTimer = dndTimers.get(uuid)
+    if (prevTimer !== undefined) clearTimeout(prevTimer)
+    const timer = setTimeout(
+      () => {
+        dndTimers.delete(uuid)
+        void renderDndBoard(uuid)
+      },
+      dndLastHash.has(uuid) ? DEBOUNCE_MS : 0,
+    )
+    dndTimers.set(uuid, timer)
+  })
 
-    setTimeout(() => {
-      const el = parent.document.getElementById(kanbanId)
-      if (!el || !el.isConnected || !data) return
-      const root = createRoot(el)
-      root.render(<KanbanDnd data={data as BlockEntity[]} />)
-    }, 0)
+  // Drop all DND board state when switching graphs.
+  logseq.App.onCurrentGraphChanged(() => {
+    for (const timer of dndTimers.values()) clearTimeout(timer)
+    dndTimers.clear()
+    for (const boards of dndBoards.values()) {
+      for (const board of boards) board.root.unmount()
+    }
+    dndBoards.clear()
+    dndLastHash.clear()
   })
 
   logseq.App.onMacroRendererSlotted(async ({ slot, payload }) => {
